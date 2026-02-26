@@ -1,9 +1,11 @@
 mod log_entry;
 mod generator;
 mod analyzer;
+mod fastly;
 
 use std::thread;
 use std::time::{Duration, Instant};
+use clap::Parser;
 use generator::LogGenerator;
 use analyzer::Ja4Analyzer;
 
@@ -12,7 +14,43 @@ const TOP_N: usize = 10;
 const EPSILON: f64 = 0.01;
 const DELTA: f64 = 0.01;
 
-fn print_stats(analyzer: &Ja4Analyzer, top_n: usize, throughput: Option<f64>) {
+#[derive(Parser)]
+#[command(name = "cms-rust", about = "JA4 fingerprint frequency analyzer")]
+struct Cli {
+    /// Run in streaming mode with synthetic data
+    #[arg(long)]
+    stream: bool,
+
+    /// Target requests per second in streaming mode
+    #[arg(long)]
+    rps: Option<u64>,
+
+    /// Run as Fastly HTTPS log streaming receiver
+    #[arg(long)]
+    fastly: bool,
+
+    /// Port to listen on for Fastly mode
+    #[arg(long, default_value_t = 8443)]
+    port: u16,
+
+    /// Fastly service ID for challenge verification (use "*" to accept any)
+    #[arg(long)]
+    fastly_service_id: Option<String>,
+
+    /// JSON field name containing the JA4 fingerprint
+    #[arg(long, default_value = "ja4")]
+    ja4_field: String,
+
+    /// Expected auth header name
+    #[arg(long)]
+    auth_header: Option<String>,
+
+    /// Expected auth header value
+    #[arg(long)]
+    auth_value: Option<String>,
+}
+
+pub(crate) fn print_stats(analyzer: &Ja4Analyzer, top_n: usize, throughput: Option<f64>) {
     let top = analyzer.top_n(top_n);
 
     println!("Top {} JA4 Fingerprints", top_n);
@@ -89,18 +127,26 @@ fn run_streaming(top_n: usize, epsilon: f64, delta: f64, max_rps: Option<u64>) {
     }
 }
 
-fn parse_rps() -> Option<u64> {
-    let args: Vec<String> = std::env::args().collect();
-    args.iter().position(|a| a == "--rps").and_then(|i| {
-        args.get(i + 1).and_then(|v| v.parse().ok())
-    })
-}
-
 fn main() {
-    let stream_mode = std::env::args().any(|a| a == "--stream");
+    let cli = Cli::parse();
 
-    if stream_mode {
-        run_streaming(TOP_N, EPSILON, DELTA, parse_rps());
+    if cli.fastly {
+        let service_id = cli.fastly_service_id
+            .unwrap_or_else(|| {
+                eprintln!("Error: --fastly-service-id is required in Fastly mode");
+                std::process::exit(1);
+            });
+
+        let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
+        rt.block_on(fastly::run_fastly(
+            cli.port,
+            service_id,
+            cli.ja4_field,
+            cli.auth_header,
+            cli.auth_value,
+        ));
+    } else if cli.stream {
+        run_streaming(TOP_N, EPSILON, DELTA, cli.rps);
     } else {
         println!("Generating {} CDN log entries...", TOTAL_ENTRIES);
         let mut log_gen = LogGenerator::new();

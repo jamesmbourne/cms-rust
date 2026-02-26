@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use probabilistic_collections::count_min_sketch::{CountMinSketch, CountMinStrategy};
 
@@ -8,14 +8,14 @@ use crate::log_entry::CdnLogEntry;
 
 pub struct Ja4Analyzer {
     sketch: CountMinSketch<CountMinStrategy, String>,
-    heap: BinaryHeap<Reverse<(i64, Rc<str>)>>,
-    in_heap: HashSet<Rc<str>>,
+    heap: BinaryHeap<Reverse<(i64, Arc<str>)>>,
+    in_heap: HashSet<Arc<str>>,
     k: usize,
     total_entries: u64,
 }
 
 pub struct FingerprintStat {
-    pub fingerprint: Rc<str>,
+    pub fingerprint: Arc<str>,
     pub estimated_count: i64,
     pub percentage: f64,
 }
@@ -32,7 +32,11 @@ impl Ja4Analyzer {
     }
 
     pub fn ingest(&mut self, entry: &CdnLogEntry) {
-        let fp: &str = &entry.ja4_fingerprint;
+        self.ingest_ja4(&entry.ja4_fingerprint);
+    }
+
+    pub fn ingest_ja4(&mut self, fp: &str) {
+        let fp: &str = fp;
         self.sketch.insert(fp, 1_i64);
         self.total_entries += 1;
         let count = self.sketch.count(fp);
@@ -42,16 +46,16 @@ impl Ja4Analyzer {
         }
 
         if self.heap.len() < self.k {
-            let rc: Rc<str> = Rc::from(fp);
-            self.heap.push(Reverse((count, Rc::clone(&rc))));
+            let rc: Arc<str> = Arc::from(fp);
+            self.heap.push(Reverse((count, Arc::clone(&rc))));
             self.in_heap.insert(rc);
         } else if let Some(&Reverse((min_count, _))) = self.heap.peek() {
             if count > min_count {
                 if let Some(Reverse((_, evicted))) = self.heap.pop() {
                     self.in_heap.remove(&evicted);
                 }
-                let rc: Rc<str> = Rc::from(fp);
-                self.heap.push(Reverse((count, Rc::clone(&rc))));
+                let rc: Arc<str> = Arc::from(fp);
+                self.heap.push(Reverse((count, Arc::clone(&rc))));
                 self.in_heap.insert(rc);
             }
         }
@@ -62,7 +66,7 @@ impl Ja4Analyzer {
         let mut stats: Vec<FingerprintStat> = self.in_heap.iter().map(|fp| {
             let estimated_count = self.sketch.count(&**fp);
             FingerprintStat {
-                fingerprint: Rc::clone(fp),
+                fingerprint: Arc::clone(fp),
                 estimated_count,
                 percentage: estimated_count as f64 / total * 100.0,
             }
