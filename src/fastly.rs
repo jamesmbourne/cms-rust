@@ -2,13 +2,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use axum::Router;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use axum::Router;
-use sha2::{Sha256, Digest};
+use sha2::{Digest, Sha256};
 use tokio::time::{self, Duration};
 use tower_http::limit::RequestBodyLimitLayer;
 
@@ -31,9 +31,6 @@ struct AppState {
 }
 
 fn compute_challenge(service_id: &str) -> String {
-    if service_id == "*" {
-        return "*".to_string();
-    }
     let mut hasher = Sha256::new();
     hasher.update(service_id.as_bytes());
     hex::encode(hasher.finalize())
@@ -84,7 +81,9 @@ fn parse_log_entries(body: &str, ja4_field: &str) -> Vec<String> {
 
     // Try JSON array first
     if trimmed.starts_with('[') {
-        if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if let Ok(serde_json::Value::Array(arr)) =
+            serde_json::from_str::<serde_json::Value>(trimmed)
+        {
             for item in arr {
                 if let Some(ja4) = extract_ja4(&item, ja4_field) {
                     results.push(ja4);
@@ -124,7 +123,11 @@ async fn display_loop(state: AppState) {
 
         let elapsed = state.start_time.elapsed().as_secs_f64();
         let total = state.entries_count.load(Ordering::Relaxed);
-        let rps = if elapsed > 0.0 { total as f64 / elapsed } else { 0.0 };
+        let rps = if elapsed > 0.0 {
+            total as f64 / elapsed
+        } else {
+            0.0
+        };
 
         let analyzer = state.analyzer.lock().unwrap();
         if analyzer.total_entries() > 0 {
@@ -155,7 +158,10 @@ pub async fn run_fastly(
     tokio::spawn(display_loop(state.clone()));
 
     let app = Router::new()
-        .route("/.well-known/fastly/logging/challenge", get(handle_challenge))
+        .route(
+            "/.well-known/fastly/logging/challenge",
+            get(handle_challenge),
+        )
         .route("/", post(handle_logs))
         .layer(RequestBodyLimitLayer::new(10 * 1024 * 1024)) // 10MB
         .with_state(state);
@@ -165,6 +171,8 @@ pub async fn run_fastly(
     println!("Challenge endpoint: GET /.well-known/fastly/logging/challenge");
     println!("Log ingestion: POST /");
 
-    let listener = tokio::net::TcpListener::bind(addr).await.expect("failed to bind");
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .expect("failed to bind");
     axum::serve(listener, app).await.expect("server error");
 }
