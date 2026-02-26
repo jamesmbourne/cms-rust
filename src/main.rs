@@ -2,6 +2,7 @@ mod log_entry;
 mod generator;
 mod analyzer;
 
+use std::time::{Duration, Instant};
 use generator::LogGenerator;
 use analyzer::Ja4Analyzer;
 
@@ -10,19 +11,10 @@ const TOP_N: usize = 10;
 const EPSILON: f64 = 0.01;
 const DELTA: f64 = 0.01;
 
-fn main() {
-    println!("Generating {} CDN log entries...", TOTAL_ENTRIES);
-    let mut log_gen = LogGenerator::new();
-    let entries = log_gen.generate_batch(TOTAL_ENTRIES);
+fn print_stats(analyzer: &Ja4Analyzer, top_n: usize, throughput: Option<f64>) {
+    let top = analyzer.top_n(top_n);
 
-    println!("Analyzing JA4 fingerprint frequencies...");
-    let mut analyzer = Ja4Analyzer::new(EPSILON, DELTA, TOP_N);
-    analyzer.ingest_batch(&entries);
-
-    let top = analyzer.top_n(TOP_N);
-
-    println!();
-    println!("Top {} JA4 Fingerprints", TOP_N);
+    println!("Top {} JA4 Fingerprints", top_n);
     println!("{}", "-".repeat(72));
     println!("{:<44} {:>10}  {:>10}", "JA4 Fingerprint", "Est. Count", "Percentage");
     println!("{}", "-".repeat(72));
@@ -37,9 +29,64 @@ fn main() {
     }
 
     println!("{}", "-".repeat(72));
+    let throughput_str = match throughput {
+        Some(rps) => format!(" | Throughput: {:.0} req/s", rps),
+        None => String::new(),
+    };
     println!(
-        "Total entries: {} | Top-K candidates tracked: {}",
+        "Total entries: {} | Top-K candidates tracked: {}{}",
         analyzer.total_entries(),
         analyzer.candidates_tracked(),
+        throughput_str,
     );
+}
+
+fn run_streaming(top_n: usize, epsilon: f64, delta: f64) {
+    let mut log_gen = LogGenerator::new();
+    let mut analyzer = Ja4Analyzer::new(epsilon, delta, top_n);
+    let mut last_print = Instant::now();
+    let interval = Duration::from_secs(5);
+    let mut index: u64 = 0;
+    let mut entries_since_last_print: u64 = 0;
+
+    const BATCH: u64 = 1_000;
+
+    println!("Streaming mode — refreshing every 5s. Press Ctrl+C to stop.");
+
+    loop {
+        for _ in 0..BATCH {
+            let entry = log_gen.generate_entry(index);
+            analyzer.ingest(&entry);
+            index += 1;
+        }
+        entries_since_last_print += BATCH;
+
+        if last_print.elapsed() >= interval {
+            let elapsed = last_print.elapsed().as_secs_f64();
+            let rps = entries_since_last_print as f64 / elapsed;
+            print!("\x1B[2J\x1B[1;1H");
+            print_stats(&analyzer, top_n, Some(rps));
+            last_print = Instant::now();
+            entries_since_last_print = 0;
+        }
+    }
+}
+
+fn main() {
+    let stream_mode = std::env::args().any(|a| a == "--stream");
+
+    if stream_mode {
+        run_streaming(TOP_N, EPSILON, DELTA);
+    } else {
+        println!("Generating {} CDN log entries...", TOTAL_ENTRIES);
+        let mut log_gen = LogGenerator::new();
+        let entries = log_gen.generate_batch(TOTAL_ENTRIES);
+
+        println!("Analyzing JA4 fingerprint frequencies...");
+        let mut analyzer = Ja4Analyzer::new(EPSILON, DELTA, TOP_N);
+        analyzer.ingest_batch(&entries);
+
+        println!();
+        print_stats(&analyzer, TOP_N, None);
+    }
 }
