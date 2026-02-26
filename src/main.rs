@@ -2,6 +2,7 @@ mod log_entry;
 mod generator;
 mod analyzer;
 
+use std::thread;
 use std::time::{Duration, Instant};
 use generator::LogGenerator;
 use analyzer::Ja4Analyzer;
@@ -41,7 +42,7 @@ fn print_stats(analyzer: &Ja4Analyzer, top_n: usize, throughput: Option<f64>) {
     );
 }
 
-fn run_streaming(top_n: usize, epsilon: f64, delta: f64) {
+fn run_streaming(top_n: usize, epsilon: f64, delta: f64, max_rps: Option<u64>) {
     let mut log_gen = LogGenerator::new();
     let mut analyzer = Ja4Analyzer::new(epsilon, delta, top_n);
     let mut last_print = Instant::now();
@@ -51,15 +52,31 @@ fn run_streaming(top_n: usize, epsilon: f64, delta: f64) {
 
     const BATCH: u64 = 1_000;
 
-    println!("Streaming mode — refreshing every 5s. Press Ctrl+C to stop.");
+    let batch_budget: Option<Duration> = max_rps.map(|rps| {
+        Duration::from_secs_f64(BATCH as f64 / rps as f64)
+    });
+
+    match max_rps {
+        Some(rps) => println!("Streaming mode (target: {} req/s) — refreshing every 5s. Press Ctrl+C to stop.", rps),
+        None => println!("Streaming mode (unlimited) — refreshing every 5s. Press Ctrl+C to stop."),
+    }
 
     loop {
+        let batch_start = Instant::now();
+
         for _ in 0..BATCH {
             let entry = log_gen.generate_entry(index);
             analyzer.ingest(&entry);
             index += 1;
         }
         entries_since_last_print += BATCH;
+
+        if let Some(budget) = batch_budget {
+            let elapsed = batch_start.elapsed();
+            if elapsed < budget {
+                thread::sleep(budget - elapsed);
+            }
+        }
 
         if last_print.elapsed() >= interval {
             let elapsed = last_print.elapsed().as_secs_f64();
@@ -72,20 +89,29 @@ fn run_streaming(top_n: usize, epsilon: f64, delta: f64) {
     }
 }
 
+fn parse_rps() -> Option<u64> {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter().position(|a| a == "--rps").and_then(|i| {
+        args.get(i + 1).and_then(|v| v.parse().ok())
+    })
+}
+
 fn main() {
     let stream_mode = std::env::args().any(|a| a == "--stream");
 
     if stream_mode {
-        run_streaming(TOP_N, EPSILON, DELTA);
+        run_streaming(TOP_N, EPSILON, DELTA, parse_rps());
     } else {
         println!("Generating {} CDN log entries...", TOTAL_ENTRIES);
         let mut log_gen = LogGenerator::new();
-        let entries = log_gen.generate_batch(TOTAL_ENTRIES);
+        let mut analyzer = Ja4Analyzer::new(EPSILON, DELTA, TOP_N);
+
+        for i in 0..TOTAL_ENTRIES as u64 {
+            let entry = log_gen.generate_entry(i);
+            analyzer.ingest(&entry);
+        }
 
         println!("Analyzing JA4 fingerprint frequencies...");
-        let mut analyzer = Ja4Analyzer::new(EPSILON, DELTA, TOP_N);
-        analyzer.ingest_batch(&entries);
-
         println!();
         print_stats(&analyzer, TOP_N, None);
     }

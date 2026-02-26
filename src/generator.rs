@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+use std::fmt::Write;
+
 use rand::distr::weighted::WeightedIndex;
 use rand::distr::Distribution;
 use rand::seq::IndexedRandom;
@@ -76,6 +79,7 @@ pub struct LogGenerator {
     fingerprints: Vec<&'static str>,
     dist: WeightedIndex<u32>,
     rng: rand::rngs::ThreadRng,
+    buf: String,
 }
 
 impl LogGenerator {
@@ -96,26 +100,32 @@ impl LogGenerator {
         let dist = WeightedIndex::new(&weights).unwrap();
         let rng = rand::rng();
 
-        Self { fingerprints, dist, rng }
+        Self { fingerprints, dist, rng, buf: String::with_capacity(64) }
     }
 
     fn gen_random_fingerprint(&mut self) -> String {
+        self.buf.clear();
         let version = *VERSIONS.choose(&mut self.rng).unwrap();
         let ciphers = self.rng.random_range(2u8..=20);
         let extensions = self.rng.random_range(2u8..=20);
         let alpn = *ALPNS.choose(&mut self.rng).unwrap();
-        let part1 = format!("t{}d{:02}{:02}{}", version, ciphers, extensions, alpn);
-        let part2: String = (0..12).map(|_| format!("{:x}", self.rng.random_range(0u8..16))).collect();
-        let part3: String = (0..12).map(|_| format!("{:x}", self.rng.random_range(0u8..16))).collect();
-        format!("{}_{}_{}", part1, part2, part3)
+        write!(self.buf, "t{}d{:02}{:02}{}_", version, ciphers, extensions, alpn).unwrap();
+        for _ in 0..12 {
+            write!(self.buf, "{:x}", self.rng.random_range(0u8..16)).unwrap();
+        }
+        self.buf.push('_');
+        for _ in 0..12 {
+            write!(self.buf, "{:x}", self.rng.random_range(0u8..16)).unwrap();
+        }
+        self.buf.clone()
     }
 
     pub fn generate_entry(&mut self, index: u64) -> CdnLogEntry {
-        let ja4_fingerprint = if self.rng.random::<f64>() < RANDOM_FP_RATE {
-            self.gen_random_fingerprint()
+        let ja4_fingerprint: Cow<'static, str> = if self.rng.random::<f64>() < RANDOM_FP_RATE {
+            Cow::Owned(self.gen_random_fingerprint())
         } else {
             let fp_idx = self.dist.sample(&mut self.rng);
-            self.fingerprints[fp_idx].to_string()
+            Cow::Borrowed(self.fingerprints[fp_idx])
         };
 
         let ip = format!(
@@ -134,14 +144,10 @@ impl LogGenerator {
         CdnLogEntry {
             timestamp_ms,
             client_ip: ip,
-            request_path: path.to_string(),
+            request_path: Cow::Borrowed(path),
             status_code,
             bytes_sent,
             ja4_fingerprint,
         }
-    }
-
-    pub fn generate_batch(&mut self, count: usize) -> Vec<CdnLogEntry> {
-        (0..count as u64).map(|i| self.generate_entry(i)).collect()
     }
 }
